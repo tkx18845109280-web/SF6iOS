@@ -303,7 +303,7 @@ diff --git a/build/ntdll-unix/virtual_ios.c b/build/ntdll-unix/virtual_ios.c
          if (start > address_space_start || end < host_addr_space_limit || top_down)
          {
              unsigned int tries0 = ios_va_scan_tries;
-@@ -35308,6 +35452,150 @@
+@@ -35308,6 +35452,236 @@
      dprintf( 2, "[fex-arena] r669 fill (%s): %llu MB in %u views of the %llu MB arena (%llu MB of them in %u unity-va views), highest end +%llu MB, "
                  "largest free gap %llu MB\n", why, bytes >> 20, n, (unsigned long long)(hi - lo) >> 20, ours >> 20, nours, extent >> 20, gap_max >> 20 );
  }
@@ -451,10 +451,96 @@ diff --git a/build/ntdll-unix/virtual_ios.c b/build/ntdll-unix/virtual_ios.c
 +                 (void *)spill_low, (void *)(spill_high - 1), top_down ? "top-down" : "bottom-up" );
 +    return 1;
 +}
++/* Keep whole cells for the engine's 32 MiB allocation class. Other SF6
++ * routes stay above the FEX keep floor. Only take a cell when the remaining
++ * FEX range still contains 768 MiB of contiguous, 4 MiB-aligned space. */
++static int ios_sf6_map_large_cell( struct file_view **view, SIZE_T size, ULONG type,
++                                   ULONG protect, unsigned int vprot )
++{
++    static unsigned long cell_count;
++    const SIZE_T cell = 32u << 20;
++    const SIZE_T shelf = 512u << 20;
++    ULONG_PTR low, high;
++
++    if (size != cell || !ios_va_pressure || !ios_place_proof_ns || ios_place_proof_gap >= cell ||
++        ios_fex_arena_base_unix != 0x7c00000000ULL || ios_fex_arena_end_unix != 0x8000000000ULL)
++        return 0;
++    high = ios_steer_floor();
++    if (high < ios_fex_arena_base_unix + (5120ull << 20) || high > 0x7d60000000ULL) return 0;
++    low = high - shelf;
++    if (!find_reserved_free_area( (void *)ios_fex_arena_base_unix, (void *)low,
++                                  768u << 20, FALSE, (4u << 20) - 1 )) return 0;
++    if (!ios_sf6_map_pressure_data( view, size, type, protect, vprot, cell, low, high )) return 0;
++    if (++cell_count <= 8 || !(cell_count % 64))
++        dprintf( 2, "[sf6-va-large-cell] #%lu window=%p..%p 32 MiB, protected 768 MiB fit retained\n",
++                 cell_count, (void *)low, (void *)(high - 1) );
++    return 1;
++}
++
++/* Raw SF6 data fallback after both Wine-indexed windows have missed. Kernel
++ * placement honors the alignment mask without mapping and trimming padding. */
++static int ios_sf6_map_aligned_raw( struct file_view **view, SIZE_T size,
++                                    unsigned int vprot, ULONG_PTR align )
++{
++    static const int tags[] = { VM_MAKE_TAG( VM_MEMORY_MALLOC ), 0 };
++    static unsigned long placed, rejected;
++    SIZE_T host_size = ROUND_SIZE( 0, size, host_page_mask );
++    mach_vm_address_t low, high;
++    int prot, saved = errno;
++    unsigned int i;
++
++    if (align != (16u << 20) || size < (10u << 20) || size > (33u << 20) ||
++        !(vprot & VPROT_WRITE) || (vprot & VPROT_EXEC)) return 0;
++
++    low = max( (mach_vm_address_t)(uintptr_t)address_space_start, IOS_PLACE_FLOOR );
++    low = max( low, (mach_vm_address_t)ios_va_map_floor() );
++    high = (mach_vm_address_t)(uintptr_t)min( user_space_limit, host_addr_space_limit );
++    high = min( high, (mach_vm_address_t)ios_spill_cap );
++    if (ios_fex_arena_base_unix) high = min( high, (mach_vm_address_t)ios_fex_arena_base_unix );
++    if (low >= high || host_size > high - low) return 0;
++
++    if (ios_place_proof_floor <= low && ios_place_proof_ceiling >= high &&
++        ios_place_proven_full( host_size, ios_place_now_ns() )) return 0;
++
++    prot = get_unix_prot( vprot ) & ~PROT_EXEC;
++    for (i = 0; i < ARRAY_SIZE( tags ); ++i)
++    {
++        mach_vm_address_t addr = low;
++        kern_return_t kr = mach_vm_map( mach_task_self(), &addr, host_size, align - 1,
++                                        VM_FLAGS_ANYWHERE | tags[i], MEMORY_OBJECT_NULL,
++                                        0, FALSE, prot, VM_PROT_ALL, VM_INHERIT_COPY );
++        void *ptr = (void *)(uintptr_t)addr;
++
++        if (kr != KERN_SUCCESS) continue;
++        if (addr >= low && addr < high && host_size <= high - addr && !(addr & (align - 1)) &&
++            !mmap_is_in_reserved_area( ptr, host_size ) &&
++            !ios_jit_pool_intersects( ptr, host_size ) && !ios_in_layerkit( addr, host_size ) &&
++            create_view( view, ptr, size, vprot ) == STATUS_SUCCESS)
++        {
++            ios_af.stage = 0;
++            if (++placed <= 8 || !(placed % 256))
++                dprintf( 2, "[sf6-va-exact] #%lu %p+0x%lx host=0x%lx align=0x%lx tag=%u\n",
++                         placed, ptr, (unsigned long)size, (unsigned long)host_size,
++                         (unsigned long)align, i );
++            return 1;
++        }
++        /* We own precisely this mapping from ANYWHERE. No release through the
++         * reserved-area tree and no fixed overwrite for a rejected placement. */
++        kr = mach_vm_deallocate( mach_task_self(), addr, host_size );
++        if (++rejected <= 8 || !(rejected % 256) || kr != KERN_SUCCESS)
++            dprintf( 2, "[sf6-va-exact] rejected #%lu %p+0x%lx tag=%u release=%d\n",
++                     rejected, ptr, (unsigned long)host_size, i, (int)kr );
++        if (kr != KERN_SUCCESS) break;
++    }
++
++    errno = saved;
++    return 0;
++}
++
  #endif /* WINE_IOS */
  
  static NTSTATUS allocate_virtual_memory( void **ret, SIZE_T *size_ptr, ULONG type, ULONG protect,
-@@ -35406,8 +35694,23 @@
+@@ -35406,8 +35780,25 @@
  
              if (vprot & VPROT_WRITECOPY) status = STATUS_INVALID_PAGE_PROTECTION;
              else if (is_dos_memory) status = allocate_dos_memory( &view, vprot );
@@ -464,13 +550,15 @@ diff --git a/build/ntdll-unix/virtual_ios.c b/build/ntdll-unix/virtual_ios.c
 +            {
 +#ifdef WINE_IOS
 +                ULONG_PTR spill_low, spill_high;
++                int sf6_shared = ios_sf6_pressure_data_bounds( base, size, type, protect, limit_low, limit_high,
++                                                              align, attributes, TRUE, &spill_low, &spill_high );
 +
-+                if ((ios_sf6_pressure_data_bounds( base, size, type, protect, limit_low, limit_high,
-+                                                    align, attributes, TRUE, &spill_low, &spill_high ) &&
-+                     ios_sf6_map_pressure_data( &view, size, type, protect, vprot, align, spill_low, spill_high )) ||
++                if ((sf6_shared && ios_sf6_map_pressure_data( &view, size, type, protect, vprot, align, spill_low, spill_high )) ||
 +                    (ios_sf6_pressure_data_bounds( base, size, type, protect, limit_low, limit_high,
 +                                                   align, attributes, FALSE, &spill_low, &spill_high ) &&
-+                     ios_sf6_map_pressure_data( &view, size, type, protect, vprot, align, spill_low, spill_high )))
++                     ios_sf6_map_pressure_data( &view, size, type, protect, vprot, align, spill_low, spill_high )) ||
++                    (sf6_shared && ios_sf6_map_large_cell( &view, size, type, protect, vprot )) ||
++                    (sf6_shared && ios_sf6_map_aligned_raw( &view, size, vprot, align )))
 +                    status = STATUS_SUCCESS;
 +                else
 +#endif
@@ -480,7 +568,7 @@ diff --git a/build/ntdll-unix/virtual_ios.c b/build/ntdll-unix/virtual_ios.c
  
              if (status == STATUS_SUCCESS)
              {
-@@ -40134,6 +40437,47 @@
+@@ -40134,6 +40525,47 @@
   * selector to behave exactly as before -- a failed reservation must never break
   * a configuration that works today.
   */
@@ -528,7 +616,7 @@ diff --git a/build/ntdll-unix/virtual_ios.c b/build/ntdll-unix/virtual_ios.c
  void ios_reserve_fex_arena(void)
  {
      static int done;
-@@ -40473,6 +40817,7 @@
+@@ -40473,6 +40905,7 @@
          /* madeira-bcd [unity-va] (build 669, env.MADEIRA_UNITY_SMALL_VA = 1, default off): the heads of the windows for Unity's pieces, now,
           * while the emulator has allocated nothing. A no-op without the key and in an arena of any other size than 3 to 4.5 GB. */
          ios_usva_claim_heads( (ULONG_PTR)base, (ULONG_PTR)base + size );
