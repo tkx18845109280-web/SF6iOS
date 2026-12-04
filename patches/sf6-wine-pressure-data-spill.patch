@@ -1,0 +1,528 @@
+diff --git a/build/ntdll-unix/virtual_ios.c b/build/ntdll-unix/virtual_ios.c
+--- a/build/ntdll-unix/virtual_ios.c
++++ b/build/ntdll-unix/virtual_ios.c
+@@ -8905,6 +8905,7 @@
+  * reserved. Declared here because the reserved-area allocator below needs them. */
+ ULONG_PTR ios_fex_arena_base_unix = 0;
+ ULONG_PTR ios_fex_arena_end_unix = 0;
++static ULONG_PTR ios_sf6_data_base, ios_sf6_data_end;
+ 
+ /* ml800: hand the arena to the PE side on request.
+  *
+@@ -9967,7 +9968,8 @@
+  * without walking. Frees outside Wine (the system's own mappings) do not bump
+  * the epoch; the time bound limits that. MADEIRA_PLACE_PROOF=0 walks every time. */
+ #define IOS_PLACE_PROOF_NS (2000ull * 1000 * 1000)
+-static unsigned long long ios_place_proof_gap;   /* 0: nothing proven */
++static unsigned long long ios_place_proof_gap;   /* 0: no gap in a complete proof */
++static mach_vm_address_t ios_place_proof_ceiling;
+ static uint64_t ios_place_proof_ns;
+ static unsigned long ios_place_proof_epoch;
+ static unsigned long ios_place_proof_skips;
+@@ -10030,11 +10032,108 @@
+            ios_place_proof_epoch == __atomic_load_n( &ios_va_release_epoch, __ATOMIC_RELAXED );
+ }
+ 
++#define IOS_PLACE_FLOOR 0x100000000ull
++#define IOS_PLACE_LEAF_DEPTH 16
++#define IOS_PLACE_REFRESH_MAX_REGIONS 64
++
++static kern_return_t ios_place_next_leaf( mach_vm_address_t addr, mach_vm_address_t *lo,
++                                          mach_vm_address_t *hi )
++{
++    vm_region_submap_short_info_data_64_t info;
++    mach_msg_type_number_t count = VM_REGION_SUBMAP_SHORT_INFO_COUNT_64;
++    natural_t depth = IOS_PLACE_LEAF_DEPTH;
++    mach_vm_size_t size = 0;
++    kern_return_t kr;
++
++    *lo = addr;
++    kr = mach_vm_region_recurse( mach_task_self(), lo, &size, &depth,
++                                 (vm_region_recurse_info_t)&info, &count );
++    if (kr != KERN_SUCCESS) return kr;
++    if (count < VM_REGION_SUBMAP_SHORT_INFO_COUNT_64 || info.is_submap || !size ||
++        size > ~(mach_vm_address_t)0 - *lo || *lo + size <= addr)
++        return KERN_FAILURE;
++    *hi = *lo + size;
++    return KERN_SUCCESS;
++}
++
++/* Only the holes intersecting a raw release could have grown. The old upper
++ * bound means there must be a mapped page between the initial probe and the
++ * released interval, unless the probe is already at the scan floor. */
++static int ios_place_refresh_after_release( mach_vm_address_t ceiling, mach_vm_size_t old_gap,
++                                            mach_vm_address_t start, mach_vm_size_t size,
++                                            mach_vm_size_t *new_gap )
++{
++    mach_vm_address_t end, query, prev_end;
++    mach_vm_size_t page_size = host_page_mask + 1;
++    unsigned int steps;
++    int anchored;
++
++    if (ceiling <= IOS_PLACE_FLOOR || !size || size > ~(mach_vm_address_t)0 - start) return 0;
++    *new_gap = old_gap;
++    end = min( start + size, ceiling );
++    start = max( start, IOS_PLACE_FLOOR );
++    if (start >= end) return 1;
++    query = IOS_PLACE_FLOOR;
++    if (old_gap < start - IOS_PLACE_FLOOR && page_size < start - IOS_PLACE_FLOOR - old_gap)
++        query = start - old_gap - page_size;
++    prev_end = query;
++    anchored = query == IOS_PLACE_FLOOR;
++
++    for (steps = 0; steps < IOS_PLACE_REFRESH_MAX_REGIONS; ++steps)
++    {
++        mach_vm_address_t lo, hi;
++        kern_return_t kr = ios_place_next_leaf( query, &lo, &hi );
++
++        if (kr == KERN_INVALID_ADDRESS)
++        {
++            lo = hi = ceiling;
++        }
++        else if (kr != KERN_SUCCESS) return 0;
++        else
++        {
++            lo = min( lo, ceiling );
++            hi = min( hi, ceiling );
++        }
++
++        if (lo < start) anchored = 1;
++        if (lo > prev_end && lo > start && prev_end < end)
++        {
++            if (!anchored) return 0;
++            *new_gap = max( *new_gap, lo - prev_end );
++        }
++        if (hi >= end) return anchored;
++        prev_end = query = hi;
++    }
++    return 0;
++}
++
++/* Called with virtual_mutex held after a successful host munmap. Keep the
++ * original timestamp and epoch so unknown external frees cannot extend the
++ * lifetime of the original proof. All other releases retain stock invalidation. */
++static void ios_place_note_raw_release( void *addr, size_t size )
++{
++    unsigned long epoch = __atomic_load_n( &ios_va_release_epoch, __ATOMIC_RELAXED );
++    uint64_t proof_ns = ios_place_proof_ns;
++    mach_vm_size_t gap;
++
++    if (ios_sf6_data_base && ios_place_proof_enabled() && proof_ns &&
++        epoch == ios_place_proof_epoch && ios_place_now_ns() - proof_ns < IOS_PLACE_PROOF_NS &&
++        ios_place_refresh_after_release( ios_place_proof_ceiling, ios_place_proof_gap,
++                                         (mach_vm_address_t)(uintptr_t)addr, size, &gap ) &&
++        epoch == __atomic_load_n( &ios_va_release_epoch, __ATOMIC_RELAXED ) &&
++        proof_ns == ios_place_proof_ns && ios_place_now_ns() - proof_ns < IOS_PLACE_PROOF_NS)
++    {
++        ios_place_proof_gap = gap;
++        return;
++    }
++    ios_va_release_note();
++}
++
+ static void *ios_ml1027_place( size_t size, int prot )
+ {
+-    mach_vm_address_t raddr = 0x100000000ull;   /* below this is images/furniture */
++    mach_vm_address_t raddr = IOS_PLACE_FLOOR;   /* below this is images/furniture */
+     mach_vm_address_t ceiling = 0;
+-    mach_vm_address_t prev_end = 0;
++    mach_vm_address_t prev_end = raddr;
+     mach_vm_address_t best_base = 0;
+     unsigned long long best_gap = ~0ull;
+     unsigned long long largest = 0;   /* any gap, the JIT pool's included: an upper bound */
+@@ -10064,20 +10163,36 @@
+         if (task_info( mach_task_self(), TASK_VM_INFO, (task_info_t)&vmi, &cnt ) == KERN_SUCCESS)
+             ceiling = (mach_vm_address_t)vmi.max_address;
+     }
+-    if (!ceiling) return MAP_FAILED;
++    if (ceiling <= IOS_PLACE_FLOOR) return MAP_FAILED;
+ 
+     /* Pass 1: find the smallest gap that fits. */
+     for (;;)
+     {
+-        vm_region_submap_info_data_64_t info;
+-        mach_msg_type_number_t icnt = VM_REGION_SUBMAP_INFO_COUNT_64;
++        vm_region_submap_short_info_data_64_t info;
++        mach_msg_type_number_t icnt = VM_REGION_SUBMAP_SHORT_INFO_COUNT_64;
+         mach_vm_size_t rsize = 0;
+-
+-        if (mach_vm_region_recurse( mach_task_self(), &raddr, &rsize, &rdepth,
+-                                    (vm_region_recurse_info_t)&info, &icnt ) != KERN_SUCCESS)
++        mach_vm_address_t query = raddr;
++        kern_return_t kr = mach_vm_region_recurse( mach_task_self(), &raddr, &rsize, &rdepth,
++                                                    (vm_region_recurse_info_t)&info, &icnt );
++
++        if (kr == KERN_INVALID_ADDRESS) break;  /* end of the map */
++        if (kr != KERN_SUCCESS || icnt < VM_REGION_SUBMAP_SHORT_INFO_COUNT_64)
++        {
++            truncated = 1;
+             break;
+-        if (info.is_submap) { rdepth++; continue; }
++        }
++        if (info.is_submap)
++        {
++            if (rdepth >= IOS_PLACE_LEAF_DEPTH) { truncated = 1; break; }
++            rdepth++;
++            continue;
++        }
+         if (raddr >= ceiling) break;
++        if (!rsize || rsize > ~(mach_vm_address_t)0 - raddr || raddr + rsize <= query)
++        {
++            truncated = 1;
++            break;
++        }
+         if (prev_end && raddr > prev_end)
+         {
+             unsigned long long gap = (unsigned long long)(raddr - prev_end);
+@@ -10113,6 +10228,7 @@
+     if (!truncated && prev_end)
+     {
+         ios_place_proof_gap = largest;
++        ios_place_proof_ceiling = ceiling;
+         ios_place_proof_epoch = epoch;
+         ios_place_proof_ns = ios_place_now_ns();
+         memset( ios_place_fresh, 0, sizeof(ios_place_fresh) );
+@@ -10604,8 +10720,8 @@
+     return 1;
+ }
+ 
+-/* madeira-bcd x64-hook-zone: like mmap_add_fex_reserved_area (never merged, an overlap is refused), for a FIXED_ONLY zone. */
+-static int mmap_add_fixed_only_area( void *addr, SIZE_T size )
++/* Register an exact range without merging, including at the FEX boundary. */
++static int mmap_add_unmerged_reserved_area( void *addr, SIZE_T size, int fixed_only )
+ {
+     struct reserved_area *area;
+     struct list *ptr;
+@@ -10621,9 +10737,15 @@
+     area->size = size;
+     area->fex_only = 0;
+     area->thin_only = 0;
+-    area->fixed_only = 1;
++    area->fixed_only = fixed_only;
+     list_add_before( ptr, &area->entry );
+     return 1;
++}
++
++/* x64-hook-zone continues using the exclusive fixed-only variant. */
++static int mmap_add_fixed_only_area( void *addr, SIZE_T size )
++{
++    return mmap_add_unmerged_reserved_area( addr, size, 1 );
+ }
+ 
+ static void mmap_remove_reserved_area( void *addr, SIZE_T size )
+@@ -10727,7 +10849,7 @@
+         size -= ret;
+         addr = user_space_limit;
+     }
+-    anon_mmap_fixed( addr, size, PROT_NONE, MAP_NORESERVE );
++    if (anon_mmap_fixed( addr, size, PROT_NONE, MAP_NORESERVE ) != addr) ios_va_release_note();
+     mmap_add_reserved_area( addr, size );
+     return ret;
+ }
+@@ -16076,10 +16198,11 @@
+ {
+     struct reserved_area *area;
+     void *end;
++    int fresh;
+ 
+     assert( !((UINT_PTR)start & host_page_mask) );
+     size = ROUND_SIZE( 0, size, host_page_mask );
+-    if (!ios_place_release_is_fresh( start, size )) ios_va_release_note();
++    fresh = ios_place_release_is_fresh( start, size );
+ 
+     ios_jit_range_tripwire( "unmap_area", start, size, -1, __builtin_return_address(0) );
+ 
+@@ -16097,19 +16220,25 @@
+         if (area_start > start)
+         {
+             ios_pool_va_warn( "munmap", start, (char *)area_start - (char *)start );
+-            munmap( start, (char *)area_start - (char *)start );
++            if (!munmap( start, (char *)area_start - (char *)start ) && !fresh)
++                ios_place_note_raw_release( start, (char *)area_start - (char *)start );
+             start = area_start;
+         }
+         if (area_end >= end)
+         {
+-            anon_mmap_fixed( start, (char *)end - (char *)start, PROT_NONE, MAP_NORESERVE );
++            /* The bytes stay mapped in Mach. Indexed free space and
++             * the generic Mach gap proof have independent lifetimes. */
++            if (anon_mmap_fixed( start, (char *)end - (char *)start, PROT_NONE, MAP_NORESERVE ) != start)
++                ios_va_release_note();
+             return;
+         }
+-        anon_mmap_fixed( start, (char *)area_end - (char *)start, PROT_NONE, MAP_NORESERVE );
++        if (anon_mmap_fixed( start, (char *)area_end - (char *)start, PROT_NONE, MAP_NORESERVE ) != start)
++            ios_va_release_note();
+         start = area_end;
+     }
+     ios_pool_va_warn( "munmap", start, (char *)end - (char *)start );
+-    munmap( start, (char *)end - (char *)start );
++    if (!munmap( start, (char *)end - (char *)start ) && !fresh)
++        ios_place_note_raw_release( start, (char *)end - (char *)start );
+ }
+ 
+ 
+@@ -25273,6 +25402,18 @@
+             goto done;
+         }
+ 
++#ifdef WINE_IOS
++        /* An explicit guest bound always wins. The extra reservation is ordinary
++         * Wine space, so unconstrained callers can still reach it when they would
++         * otherwise fall through to the generic Mach search. */
++        if (!limit_low && !limit_high && ios_sf6_data_base && !wow_hi_start &&
++            (ceiling_relaxable || (start == address_space_start && end == min( user_space_limit, host_addr_space_limit ))) &&
++            ios_sf6_data_base >= (ULONG_PTR)address_space_start &&
++            ios_sf6_data_end <= (ULONG_PTR)min( user_space_limit, host_addr_space_limit ) &&
++            (ptr = map_reserved_area( (void *)ios_sf6_data_base, (void *)ios_sf6_data_end,
++                                      host_size, top_down, unix_prot, align_mask )))
++            goto done;
++#endif
+         if (start > address_space_start || end < host_addr_space_limit || top_down)
+         {
+             unsigned int tries0 = ios_va_scan_tries;
+@@ -35308,6 +35449,151 @@
+     dprintf( 2, "[fex-arena] r669 fill (%s): %llu MB in %u views of the %llu MB arena (%llu MB of them in %u unity-va views), highest end +%llu MB, "
+                 "largest free gap %llu MB\n", why, bytes >> 20, n, (unsigned long long)(hi - lo) >> 20, ours >> 20, nours, extent >> 20, gap_max >> 20 );
+ }
++/* The process match is backed by the current Wine PEB, not the iOS app's name. */
++static int ios_ea_current_image_is( const char *want );
++
++/* Put SF6's unconstrained writable requests into the indexed data range when
++ * present. A full or unavailable shared range still gets the measured
++ * pressure fallback in the FEX arena. virtual_mutex serializes both paths. */
++static int ios_sf6_pressure_data_bounds( void *base, SIZE_T size, ULONG type, ULONG protect,
++                                         ULONG_PTR limit_low, ULONG_PTR limit_high, ULONG_PTR align,
++                                         ULONG attributes, BOOL shared, ULONG_PTR *new_low, ULONG_PTR *new_high )
++{
++    const char *opt;
++    ULONG_PTR low, high;
++
++    if (base || limit_low || limit_high || attributes || protect != PAGE_READWRITE ||
++        (type != MEM_RESERVE && type != (MEM_RESERVE | MEM_COMMIT)) ||
++        size < (10u << 20) || size > (33u << 20) ||
++        (align && align != (16u << 20))) return 0;
++
++    opt = getenv( "MADEIRA_SF6_PRESSURE_DATA_SPILL" );
++    if (!opt || strcmp( opt, "1" ) || !ios_steer_top_slot_usable() ||
++        !ios_ea_current_image_is( "streetfighter6.exe" )) return 0;
++
++    if (shared)
++    {
++        if (!ios_sf6_data_base) return 0;
++        low = ios_sf6_data_base;
++        high = min( (ULONG_PTR)min( user_space_limit, host_addr_space_limit ), ios_sf6_data_end );
++    }
++    else
++    {
++        int pressure = ios_va_pressure && ios_place_proof_ns && ios_place_proof_gap < (32u << 20);
++        if (ios_fex_arena_base_unix != 0x7c00000000ULL || ios_fex_arena_end_unix != 0x8000000000ULL)
++            return 0;
++        /* When the shared reservation has no fit, give aligned requests a
++         * bounded upper range before they fragment native anonymous space.
++         * Leave another 2.5 GiB between it and the usual FEX keep floor. */
++        if (!pressure && (!ios_sf6_data_base || align != (16u << 20))) return 0;
++        low = max( ios_steer_floor(), ios_fex_arena_end_unix - ((pressure ? 10752ull : 8192ull) << 20) );
++        high = min( (ULONG_PTR)min( user_space_limit, host_addr_space_limit ), ios_fex_arena_end_unix );
++    }
++    high &= ~(ULONG_PTR)host_page_mask;
++    if (low >= high || ROUND_SIZE( 0, size, host_page_mask ) > high - low) return 0;
++
++    *new_low = low;
++    *new_high = high;  /* map_reserved_area takes an exclusive upper bound. */
++    return 1;
++}
++
++/* Count disjoint large allocations starting on 16 MiB boundaries. */
++static SIZE_T ios_sf6_large_slots( ULONG_PTR low, ULONG_PTR high )
++{
++    const SIZE_T mask = (16u << 20) - 1;
++    const SIZE_T large = 32u << 20;
++
++    low = (low + mask) & ~mask;
++    return high > low ? (high - low) / large : 0;
++}
++
++/* Use the existing sorted Wine free intervals, with the same reservation and
++ * mutex as map_reserved_area. Allocate at an edge of a fitting interval so
++ * small allocations reuse holes without bisecting larger aligned capacity. */
++static void *ios_sf6_find_packed_hole( ULONG_PTR low, ULONG_PTR high, SIZE_T size,
++                                       ULONG_PTR mask, int top_down )
++{
++    struct range_entry *range;
++    ULONG_PTR best = 0;
++    SIZE_T best_slots = ~(SIZE_T)0, best_hole = ~(SIZE_T)0;
++
++    for (range = free_ranges_lower_bound( (void *)low );
++         range < free_ranges_end && (ULONG_PTR)range->base < high; ++range)
++    {
++        ULONG_PTR start = max( (ULONG_PTR)range->base, low );
++        ULONG_PTR end = min( (ULONG_PTR)range->end, high );
++        ULONG_PTR left = (start + mask) & ~mask;
++        ULONG_PTR right;
++        SIZE_T hole, slots, lost_left, lost_right, lost;
++        ULONG_PTR candidate;
++
++        if (left >= end || size > end - left) continue;
++        right = (end - size) & ~mask;
++        hole = end - start;
++        slots = ios_sf6_large_slots( start, end );
++        lost_left = slots - ios_sf6_large_slots( start, left ) - ios_sf6_large_slots( left + size, end );
++        lost_right = slots - ios_sf6_large_slots( start, right ) - ios_sf6_large_slots( right + size, end );
++        candidate = lost_left < lost_right || (lost_left == lost_right && !top_down) ? left : right;
++        lost = min( lost_left, lost_right );
++        if (lost > best_slots || (lost == best_slots && hole > best_hole)) continue;
++        if (lost == best_slots && hole == best_hole && !top_down) continue;
++        best = candidate;
++        best_slots = lost;
++        best_hole = hole;
++    }
++    return (void *)best;
++}
++
++/* The arena is already a Wine reservation. Searching it again via the
++ * generic Mach placement path would only walk the same reserved addresses. */
++static int ios_sf6_map_pressure_data( struct file_view **view, SIZE_T size, ULONG type,
++                                      ULONG protect, unsigned int vprot, ULONG_PTR align,
++                                      ULONG_PTR spill_low, ULONG_PTR spill_high )
++{
++    static unsigned long placed_n, missed_n;
++    ULONG_PTR mask = align ? align - 1 : granularity_mask;
++    SIZE_T host_size = ROUND_SIZE( 0, size, host_page_mask );
++    void *ptr;
++
++    int top_down = spill_low != ios_sf6_data_base || !!align;
++
++    ptr = NULL;
++    /* These are exact BCD reservations outside the preload window. Fall back
++     * to stock mapping if the selected interval cannot be mapped. */
++    if (spill_high <= (ULONG_PTR)preload_reserve_start || spill_low >= (ULONG_PTR)preload_reserve_end)
++    {
++        void *candidate = ios_sf6_find_packed_hole( spill_low, spill_high, host_size, mask, top_down );
++        if (candidate && !ios_jit_pool_intersects( candidate, host_size ))
++            ptr = map_reserved_area( candidate, (char *)candidate + host_size, host_size, top_down,
++                                     get_unix_prot( vprot ) & ~PROT_EXEC, mask );
++    }
++    if (!ptr)
++        ptr = map_reserved_area( (void *)spill_low, (void *)spill_high, host_size, top_down,
++                                 get_unix_prot( vprot ) & ~PROT_EXEC, mask );
++    if (!ptr)
++    {
++        unsigned long n = ++missed_n;
++        if (n <= 8 || !(n % 256))
++        {
++            dprintf( 2, "[sf6-va-data-miss] #%lu size=0x%lx align=0x%lx; next eligible placement\n",
++                     n, (unsigned long)size, (unsigned long)align );
++            ios_log_window_room( (void *)spill_low, (void *)spill_high, host_size, mask );
++        }
++        return 0;
++    }
++
++    if (create_view( view, ptr, size, vprot ) != STATUS_SUCCESS)
++    {
++        unmap_area( ptr, size );
++        return 0;
++    }
++    ios_af.stage = 0;
++    if (++placed_n <= 16 || !(placed_n % 256))
++        dprintf( 2, "[sf6-va-data] #%lu %p+0x%lx type=0x%x prot=0x%x align=0x%lx window=%p..%p %s\n",
++                 placed_n, ptr, (unsigned long)size, type, protect, (unsigned long)align,
++                 (void *)spill_low, (void *)(spill_high - 1), top_down ? "top-down" : "bottom-up" );
++    return 1;
++}
+ #endif /* WINE_IOS */
+ 
+ static NTSTATUS allocate_virtual_memory( void **ret, SIZE_T *size_ptr, ULONG type, ULONG protect,
+@@ -35406,8 +35692,23 @@
+ 
+             if (vprot & VPROT_WRITECOPY) status = STATUS_INVALID_PAGE_PROTECTION;
+             else if (is_dos_memory) status = allocate_dos_memory( &view, vprot );
+-            else status = map_view( &view, base, size, type, vprot, limit_low, limit_high,
+-                                    align ? align - 1 : granularity_mask );
++            else
++            {
++#ifdef WINE_IOS
++                ULONG_PTR spill_low, spill_high;
++
++                if ((ios_sf6_pressure_data_bounds( base, size, type, protect, limit_low, limit_high,
++                                                    align, attributes, TRUE, &spill_low, &spill_high ) &&
++                     ios_sf6_map_pressure_data( &view, size, type, protect, vprot, align, spill_low, spill_high )) ||
++                    (ios_sf6_pressure_data_bounds( base, size, type, protect, limit_low, limit_high,
++                                                   align, attributes, FALSE, &spill_low, &spill_high ) &&
++                     ios_sf6_map_pressure_data( &view, size, type, protect, vprot, align, spill_low, spill_high )))
++                    status = STATUS_SUCCESS;
++                else
++#endif
++                    status = map_view( &view, base, size, type, vprot, limit_low, limit_high,
++                                       align ? align - 1 : granularity_mask );
++            }
+ 
+             if (status == STATUS_SUCCESS)
+             {
+@@ -40134,6 +40435,47 @@
+  * selector to behave exactly as before -- a failed reservation must never break
+  * a configuration that works today.
+  */
++/* Hold an existing high-address slot before late, individually padded mmap
++ * calls fragment it. Register it as ordinary Wine space so it is still
++ * available to unrelated unconstrained allocation fallbacks in this session.
++ * Never replace a kernel mapping or enter the CoreAnimation forecast range. */
++static void ios_sf6_reserve_shared_data(void)
++{
++    const char *opt = getenv( "MADEIRA_SF6_PRESSURE_DATA_SPILL" );
++    static const ULONG_PTR candidates[] = { 0x7860000000ULL, 0x7900000000ULL, 0x7a00000000ULL };
++    unsigned int i;
++
++    if (!opt || strcmp( opt, "1" ) || ios_sf6_data_base ||
++        ios_fex_arena_base_unix != 0x7c00000000ULL || ios_fex_arena_end_unix != 0x8000000000ULL)
++        return;
++
++    for (i = 0; i < ARRAY_SIZE(candidates); ++i)
++    {
++        mach_vm_address_t addr = candidates[i];
++        mach_vm_size_t size = ios_fex_arena_base_unix - addr;
++        kern_return_t kr;
++
++        if ((ios_layerkit_hi && addr < ios_layerkit_hi && addr + size > ios_layerkit_lo) ||
++            mmap_is_in_reserved_area( (void *)(ULONG_PTR)addr, size ))
++            continue;
++        kr = mach_vm_map( mach_task_self(), &addr, size, 0xffff, VM_FLAGS_FIXED,
++                          MEMORY_OBJECT_NULL, 0, FALSE, VM_PROT_NONE, VM_PROT_ALL, VM_INHERIT_COPY );
++        if (kr != KERN_SUCCESS) continue;
++        if (addr == candidates[i] &&
++            mmap_add_unmerged_reserved_area( (void *)(ULONG_PTR)addr, size, 0 ))
++        {
++            ios_sf6_data_base = (ULONG_PTR)addr;
++            ios_sf6_data_end = ios_sf6_data_base + size;
++            dprintf( 2, "[sf6-data-arena] indexed shared reserve [%p,%p) %llu MiB\n",
++                     (void *)ios_sf6_data_base, (void *)ios_sf6_data_end,
++                     (unsigned long long)(size >> 20) );
++            return;
++        }
++        mach_vm_deallocate( mach_task_self(), addr, size );
++    }
++    dprintf( 2, "[sf6-data-arena] no separate indexed reservation, preserving pressure fallback\n" );
++}
++
+ void ios_reserve_fex_arena(void)
+ {
+     static int done;
+@@ -40473,6 +40815,7 @@
+         /* madeira-bcd [unity-va] (build 669, env.MADEIRA_UNITY_SMALL_VA = 1, default off): the heads of the windows for Unity's pieces, now,
+          * while the emulator has allocated nothing. A no-op without the key and in an arena of any other size than 3 to 4.5 GB. */
+         ios_usva_claim_heads( (ULONG_PTR)base, (ULONG_PTR)base + size );
++        ios_sf6_reserve_shared_data();
+         return;
+     }
+ 
+diff --git a/app/Madeira/WineProcessBridge.m b/app/Madeira/WineProcessBridge.m
+--- a/app/Madeira/WineProcessBridge.m
++++ b/app/Madeira/WineProcessBridge.m
+@@ -4088,6 +4088,7 @@
+     unsetenv("MADEIRA_POOL_CLAMP_SECTIONS"); /* madeira-bcd: likewise */
+     unsetenv("MADEIRA_LUM_PROBE");      /* madeira-bcd: likewise */
+     unsetenv("MADEIRA_FEX_BAND_KEEP_MB"); /* madeira-bcd: likewise */
++    unsetenv("MADEIRA_SF6_PRESSURE_DATA_SPILL");
+     unsetenv("MADEIRA_BUFFER_RTV_EMPTY"); /* round 620: likewise (Frostbite 2's render target views on a buffer) */
+     unsetenv("MADEIRA_D3D11_SRC");        /* round 620: likewise (the 64-bit d3d11.dll with BCD's patches) */
+     unsetenv("MADEIRA_USD_DIRECT");       /* build 663: likewise (a game's 0 keeps the shipped kernel32.dll for that game only) */

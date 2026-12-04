@@ -1,0 +1,105 @@
+name: Rebuild BCD 724 SF6 compatibility
+on:
+  push:
+    branches: [sf6-gap-reuse]
+    paths:
+      - .github/workflows/sf6-cold.yml
+      - ci/sf6_native.py
+      - patches/sf6-wine-pressure-data-spill.patch
+  workflow_dispatch:
+permissions:
+  contents: read
+  actions: read
+jobs:
+  components:
+    strategy:
+      fail-fast: false
+      matrix:
+        component: [fex, wine, graphics]
+    runs-on: macos-15
+    timeout-minutes: 350
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          path: recipes
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          repository: thebcd69/bcd-games
+          ref: 6f501aeb2f303b8f30db4e7052aa9806f73ded7f
+          path: publisher
+          sparse-checkout: README.md
+          sparse-checkout-cone-mode: false
+          persist-credentials: false
+      - name: Select installed Xcode
+        id: xcode
+        run: bash recipes/ci/select_xcode.sh
+      - name: Restore verified component
+        id: cached
+        uses: actions/cache/restore@v4
+        with:
+          path: transfer/${{ matrix.component }}.tar.gz
+          key: bcd-sf6-724-${{ matrix.component }}-${{ steps.xcode.outputs.id }}-${{ hashFiles('recipes/ci/build724.py','recipes/ci/build-llvm.sh','recipes/ci/component.sh') }}
+      - name: Build component from public 724 sources
+        if: steps.cached.outputs.cache-hit != 'true'
+        run: bash recipes/ci/component.sh "${{ matrix.component }}"
+      - name: Save successful archive
+        if: steps.cached.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: transfer/${{ matrix.component }}.tar.gz
+          key: ${{ steps.cached.outputs.cache-primary-key }}
+      - uses: actions/upload-artifact@v4
+        with:
+          name: bcd724-${{ matrix.component }}
+          path: transfer/${{ matrix.component }}.tar.gz
+          compression-level: 0
+          retention-days: 7
+          if-no-files-found: error
+      - if: failure()
+        name: Compiler diagnostics
+        run: find bcd -maxdepth 1 -name '*.log' -exec tail -30 {} \;
+  host:
+    needs: components
+    runs-on: xcode-27
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          path: recipes
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          repository: thebcd69/bcd-games
+          ref: 6f501aeb2f303b8f30db4e7052aa9806f73ded7f
+          path: publisher
+          sparse-checkout: README.md
+          sparse-checkout-cone-mode: false
+          persist-credentials: false
+      - name: Select iPhoneOS SDK
+        run: python3 recipes/ci/duo_sdk.py
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: bcd724-*
+          path: transfer
+          merge-multiple: true
+      - name: Install Wine build tools and link the patch
+        run: |
+          for tool in bison llvm lld; do
+            brew list "$tool" >/dev/null 2>&1 || brew install "$tool"
+          done
+          export PATH="$(brew --prefix bison)/bin:$(brew --prefix llvm)/bin:$(brew --prefix lld)/bin:$PATH"
+          python3 recipes/ci/sf6_native.py
+      - uses: actions/upload-artifact@v4
+        with:
+          name: BCD-724-SF6-native-host
+          path: sf6-native-result/*
+          compression-level: 1
+          retention-days: 7
+          if-no-files-found: error
+      - if: failure()
+        name: Show available build diagnostics
+        run: |
+          for log in bcd/wine-native-configure.log bcd/wine-native-make.log bcd/wine-configure.log bcd/archive.log; do
+            if test -f "$log"; then tail -30 "$log"; fi
+          done
