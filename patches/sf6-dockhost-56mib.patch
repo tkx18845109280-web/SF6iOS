@@ -1,0 +1,73 @@
+--- a/FEXCore/Source/Interface/Core/CPUBackend.h
++++ b/FEXCore/Source/Interface/Core/CPUBackend.h
+@@ -109,13 +109,14 @@
+ 
+ #if defined(FEX_IOS_HOST) && defined(ARCHITECTURE_arm64ec)
+     // Set during initialization of the owning pseudo-process, before GetLatest().
+-    void SetIosDockHostCodeBufferLimit() { IosDockHostCodeBufferLimit = true; }
++    void SetIosDockHostCodeBufferLimit(uint8_t LimitMiB) { IosDockHostCodeBufferLimitMiB = LimitMiB; }
+     void SetIosSf6CodeBufferSteps() { IosSf6CodeBufferSteps = true; }
+ #endif
+ 
+   private:
+ #if defined(FEX_IOS_HOST) && defined(ARCHITECTURE_arm64ec)
+-    bool IosDockHostCodeBufferLimit {};
++    static_assert(sizeof(bool) == sizeof(uint8_t) && alignof(bool) == alignof(uint8_t));
++    uint8_t IosDockHostCodeBufferLimitMiB {};
+     bool IosSf6CodeBufferSteps {};
+     size_t IosMaximumCodeBufferSize() const;
+ #endif
+--- a/FEXCore/Source/Interface/Core/CPUBackend.cpp
++++ b/FEXCore/Source/Interface/Core/CPUBackend.cpp
+@@ -642,8 +642,8 @@
+   }
+ 
+ #if defined(FEX_IOS_HOST) && defined(ARCHITECTURE_arm64ec)
+-  void SetIosDockHostCodeBufferLimit(FEXCore::Context::Context& Context) {
+-    static_cast<FEXCore::Context::ContextImpl&>(Context).SetIosDockHostCodeBufferLimit();
++  void SetIosDockHostCodeBufferLimit(FEXCore::Context::Context& Context, uint8_t LimitMiB) {
++    static_cast<FEXCore::Context::ContextImpl&>(Context).SetIosDockHostCodeBufferLimit(LimitMiB);
+   }
+ 
+   void SetIosSf6CodeBufferSteps(FEXCore::Context::Context& Context) {
+@@ -651,7 +651,7 @@
+   }
+ 
+   size_t CodeBufferManager::IosMaximumCodeBufferSize() const {
+-    return IosDockHostCodeBufferLimit ? (64ULL << 20) : MAX_CODE_SIZE;
++    return IosDockHostCodeBufferLimitMiB ? (size_t {IosDockHostCodeBufferLimitMiB} << 20) : MAX_CODE_SIZE;
+   }
+ #endif
+ 
+--- a/Source/Windows/ARM64EC/Module.cpp
++++ b/Source/Windows/ARM64EC/Module.cpp
+@@ -75,7 +75,7 @@
+ 
+ #if defined(FEX_IOS_HOST) && defined(ARCHITECTURE_arm64ec)
+ namespace FEXCore::CPU {
+-void SetIosDockHostCodeBufferLimit(FEXCore::Context::Context& Context);
++void SetIosDockHostCodeBufferLimit(FEXCore::Context::Context& Context, uint8_t LimitMiB);
+ void SetIosSf6CodeBufferSteps(FEXCore::Context::Context& Context);
+ void SetIosCompactSmcChecks(FEXCore::Context::Context& Context);
+ }
+@@ -1185,9 +1185,17 @@
+         Path += 4;
+       }
+       if (const char* Opt = getenv("MADEIRA_FEX_DOCKHOST_CODE64");
+-          Opt && strcmp(Opt, "1") == 0 && _stricmp(Path, R"(C:\windows\system32\dockhost.exe)") == 0) {
+-        FEXCore::CPU::SetIosDockHostCodeBufferLimit(*CTX);
+-        LogMan::Msg::EFmt("[code-buffer-policy] {} maximum=64 MiB (MADEIRA_FEX_DOCKHOST_CODE64)", ExecutableName);
++          Opt && _stricmp(Path, R"(C:\windows\system32\dockhost.exe)") == 0) {
++        uint8_t LimitMiB {};
++        if (strcmp(Opt, "1") == 0) {
++          LimitMiB = 64;
++        } else if (strcmp(Opt, "56") == 0) {
++          LimitMiB = 56;
++        }
++        if (LimitMiB) {
++          FEXCore::CPU::SetIosDockHostCodeBufferLimit(*CTX, LimitMiB);
++          LogMan::Msg::EFmt("[code-buffer-policy] {} maximum={} MiB (MADEIRA_FEX_DOCKHOST_CODE64)", ExecutableName, LimitMiB);
++        }
+       }
+       if (const char* Opt = getenv("MADEIRA_FEX_SF6_CODE_BUFFER_STEPS");
+           Opt && strcmp(Opt, "1") == 0 &&
