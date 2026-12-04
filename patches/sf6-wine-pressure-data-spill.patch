@@ -15,11 +15,11 @@ diff --git a/build/ntdll-unix/virtual_ios.c b/build/ntdll-unix/virtual_ios.c
  #define IOS_PLACE_PROOF_NS (2000ull * 1000 * 1000)
 -static unsigned long long ios_place_proof_gap;   /* 0: nothing proven */
 +static unsigned long long ios_place_proof_gap;   /* 0: no gap in a complete proof */
-+static mach_vm_address_t ios_place_proof_ceiling;
++static mach_vm_address_t ios_place_proof_floor, ios_place_proof_ceiling;
  static uint64_t ios_place_proof_ns;
  static unsigned long ios_place_proof_epoch;
  static unsigned long ios_place_proof_skips;
-@@ -10030,11 +10032,108 @@
+@@ -10030,11 +10032,107 @@
             ios_place_proof_epoch == __atomic_load_n( &ios_va_release_epoch, __ATOMIC_RELAXED );
  }
  
@@ -50,25 +50,25 @@ diff --git a/build/ntdll-unix/virtual_ios.c b/build/ntdll-unix/virtual_ios.c
 +/* Only the holes intersecting a raw release could have grown. The old upper
 + * bound means there must be a mapped page between the initial probe and the
 + * released interval, unless the probe is already at the scan floor. */
-+static int ios_place_refresh_after_release( mach_vm_address_t ceiling, mach_vm_size_t old_gap,
-+                                            mach_vm_address_t start, mach_vm_size_t size,
-+                                            mach_vm_size_t *new_gap )
++static int ios_place_refresh_after_release( mach_vm_address_t floor, mach_vm_address_t ceiling,
++                                            mach_vm_size_t old_gap, mach_vm_address_t start,
++                                            mach_vm_size_t size, mach_vm_size_t *new_gap )
 +{
 +    mach_vm_address_t end, query, prev_end;
 +    mach_vm_size_t page_size = host_page_mask + 1;
 +    unsigned int steps;
 +    int anchored;
 +
-+    if (ceiling <= IOS_PLACE_FLOOR || !size || size > ~(mach_vm_address_t)0 - start) return 0;
++    if (ceiling <= floor || !size || size > ~(mach_vm_address_t)0 - start) return 0;
 +    *new_gap = old_gap;
 +    end = min( start + size, ceiling );
-+    start = max( start, IOS_PLACE_FLOOR );
++    start = max( start, floor );
 +    if (start >= end) return 1;
-+    query = IOS_PLACE_FLOOR;
-+    if (old_gap < start - IOS_PLACE_FLOOR && page_size < start - IOS_PLACE_FLOOR - old_gap)
++    query = floor;
++    if (old_gap < start - floor && page_size < start - floor - old_gap)
 +        query = start - old_gap - page_size;
 +    prev_end = query;
-+    anchored = query == IOS_PLACE_FLOOR;
++    anchored = query == floor;
 +
 +    for (steps = 0; steps < IOS_PLACE_REFRESH_MAX_REGIONS; ++steps)
 +    {
@@ -109,8 +109,9 @@ diff --git a/build/ntdll-unix/virtual_ios.c b/build/ntdll-unix/virtual_ios.c
 +
 +    if (ios_sf6_data_base && ios_place_proof_enabled() && proof_ns &&
 +        epoch == ios_place_proof_epoch && ios_place_now_ns() - proof_ns < IOS_PLACE_PROOF_NS &&
-+        ios_place_refresh_after_release( ios_place_proof_ceiling, ios_place_proof_gap,
-+                                         (mach_vm_address_t)(uintptr_t)addr, size, &gap ) &&
++        ios_place_refresh_after_release( ios_place_proof_floor, ios_place_proof_ceiling,
++                                         ios_place_proof_gap, (mach_vm_address_t)(uintptr_t)addr,
++                                         size, &gap ) &&
 +        epoch == __atomic_load_n( &ios_va_release_epoch, __ATOMIC_RELAXED ) &&
 +        proof_ns == ios_place_proof_ns && ios_place_now_ns() - proof_ns < IOS_PLACE_PROOF_NS)
 +    {
@@ -123,19 +124,27 @@ diff --git a/build/ntdll-unix/virtual_ios.c b/build/ntdll-unix/virtual_ios.c
  static void *ios_ml1027_place( size_t size, int prot )
  {
 -    mach_vm_address_t raddr = 0x100000000ull;   /* below this is images/furniture */
-+    mach_vm_address_t raddr = IOS_PLACE_FLOOR;   /* below this is images/furniture */
-     mach_vm_address_t ceiling = 0;
+-    mach_vm_address_t ceiling = 0;
 -    mach_vm_address_t prev_end = 0;
-+    mach_vm_address_t prev_end = raddr;
++    mach_vm_address_t floor, ceiling, raddr, prev_end;
      mach_vm_address_t best_base = 0;
      unsigned long long best_gap = ~0ull;
      unsigned long long largest = 0;   /* any gap, the JIT pool's included: an upper bound */
-@@ -10064,20 +10163,36 @@
-         if (task_info( mach_task_self(), TASK_VM_INFO, (task_info_t)&vmi, &cnt ) == KERN_SUCCESS)
-             ceiling = (mach_vm_address_t)vmi.max_address;
-     }
+@@ -10061,23 +10159,42 @@
+     {
+         task_vm_info_data_t vmi;
+         mach_msg_type_number_t cnt = TASK_VM_INFO_COUNT;
+-        if (task_info( mach_task_self(), TASK_VM_INFO, (task_info_t)&vmi, &cnt ) == KERN_SUCCESS)
+-            ceiling = (mach_vm_address_t)vmi.max_address;
+-    }
 -    if (!ceiling) return MAP_FAILED;
-+    if (ceiling <= IOS_PLACE_FLOOR) return MAP_FAILED;
++        if (task_info( mach_task_self(), TASK_VM_INFO, (task_info_t)&vmi, &cnt ) != KERN_SUCCESS ||
++            cnt < TASK_VM_INFO_REV2_COUNT || vmi.min_address >= vmi.max_address) return MAP_FAILED;
++        floor = max( IOS_PLACE_FLOOR, vmi.min_address );
++        ceiling = vmi.max_address;
++    }
++    if (floor >= ceiling) return MAP_FAILED;
++    raddr = prev_end = floor;
  
      /* Pass 1: find the smallest gap that fits. */
      for (;;)
@@ -174,15 +183,28 @@ diff --git a/build/ntdll-unix/virtual_ios.c b/build/ntdll-unix/virtual_ios.c
          if (prev_end && raddr > prev_end)
          {
              unsigned long long gap = (unsigned long long)(raddr - prev_end);
-@@ -10113,6 +10228,7 @@
+@@ -10113,6 +10230,8 @@
      if (!truncated && prev_end)
      {
          ios_place_proof_gap = largest;
++        ios_place_proof_floor = floor;
 +        ios_place_proof_ceiling = ceiling;
          ios_place_proof_epoch = epoch;
          ios_place_proof_ns = ios_place_now_ns();
          memset( ios_place_fresh, 0, sizeof(ios_place_fresh) );
-@@ -10604,8 +10720,8 @@
+@@ -10122,9 +10241,9 @@
+     if (!best_base)
+     {
+         dprintf( 2, "[mmap-place] ml1027 NO GAP FITS size=0x%lx after %u regions "
+-                    "(ceiling=0x%llx walk_stopped_at=0x%llx tail=%llu MB gaps_seen=%u, largest gap "
++                    "(floor=0x%llx ceiling=0x%llx walk_stopped_at=0x%llx tail=%llu MB gaps_seen=%u, largest gap "
+                     "%llu MB, walk %llu ms)%s\n",
+-                 (unsigned long)size, regions, (unsigned long long)ceiling,
++                 (unsigned long)size, regions, (unsigned long long)floor, (unsigned long long)ceiling,
+                  (unsigned long long)prev_end,
+                  (unsigned long long)(ceiling > prev_end ? (ceiling - prev_end) >> 20 : 0),
+                  gaps, largest >> 20, (unsigned long long)((ios_place_now_ns() - t0) / 1000000),
+@@ -10604,8 +10723,8 @@
      return 1;
  }
  
@@ -193,7 +215,7 @@ diff --git a/build/ntdll-unix/virtual_ios.c b/build/ntdll-unix/virtual_ios.c
  {
      struct reserved_area *area;
      struct list *ptr;
-@@ -10621,9 +10737,15 @@
+@@ -10621,9 +10740,15 @@
      area->size = size;
      area->fex_only = 0;
      area->thin_only = 0;
@@ -210,7 +232,7 @@ diff --git a/build/ntdll-unix/virtual_ios.c b/build/ntdll-unix/virtual_ios.c
  }
  
  static void mmap_remove_reserved_area( void *addr, SIZE_T size )
-@@ -10727,7 +10849,7 @@
+@@ -10727,7 +10852,7 @@
          size -= ret;
          addr = user_space_limit;
      }
@@ -219,7 +241,7 @@ diff --git a/build/ntdll-unix/virtual_ios.c b/build/ntdll-unix/virtual_ios.c
      mmap_add_reserved_area( addr, size );
      return ret;
  }
-@@ -16076,10 +16198,11 @@
+@@ -16076,10 +16201,11 @@
  {
      struct reserved_area *area;
      void *end;
@@ -232,7 +254,7 @@ diff --git a/build/ntdll-unix/virtual_ios.c b/build/ntdll-unix/virtual_ios.c
  
      ios_jit_range_tripwire( "unmap_area", start, size, -1, __builtin_return_address(0) );
  
-@@ -16097,19 +16220,25 @@
+@@ -16097,19 +16223,25 @@
          if (area_start > start)
          {
              ios_pool_va_warn( "munmap", start, (char *)area_start - (char *)start );
@@ -262,7 +284,7 @@ diff --git a/build/ntdll-unix/virtual_ios.c b/build/ntdll-unix/virtual_ios.c
  }
  
  
-@@ -25273,6 +25402,18 @@
+@@ -25273,6 +25405,18 @@
              goto done;
          }
  
@@ -281,7 +303,7 @@ diff --git a/build/ntdll-unix/virtual_ios.c b/build/ntdll-unix/virtual_ios.c
          if (start > address_space_start || end < host_addr_space_limit || top_down)
          {
              unsigned int tries0 = ios_va_scan_tries;
-@@ -35308,6 +35449,151 @@
+@@ -35308,6 +35452,150 @@
      dprintf( 2, "[fex-arena] r669 fill (%s): %llu MB in %u views of the %llu MB arena (%llu MB of them in %u unity-va views), highest end +%llu MB, "
                  "largest free gap %llu MB\n", why, bytes >> 20, n, (unsigned long long)(hi - lo) >> 20, ours >> 20, nours, extent >> 20, gap_max >> 20 );
  }
@@ -319,10 +341,9 @@ diff --git a/build/ntdll-unix/virtual_ios.c b/build/ntdll-unix/virtual_ios.c
 +        if (ios_fex_arena_base_unix != 0x7c00000000ULL || ios_fex_arena_end_unix != 0x8000000000ULL)
 +            return 0;
 +        /* When the shared reservation has no fit, give aligned requests a
-+         * bounded upper range before they fragment native anonymous space.
-+         * Leave another 2.5 GiB between it and the usual FEX keep floor. */
++         * full indexed upper range above the FEX keep floor before raw placement. */
 +        if (!pressure && (!ios_sf6_data_base || align != (16u << 20))) return 0;
-+        low = max( ios_steer_floor(), ios_fex_arena_end_unix - ((pressure ? 10752ull : 8192ull) << 20) );
++        low = max( ios_steer_floor(), ios_fex_arena_end_unix - (10752ull << 20) );
 +        high = min( (ULONG_PTR)min( user_space_limit, host_addr_space_limit ), ios_fex_arena_end_unix );
 +    }
 +    high &= ~(ULONG_PTR)host_page_mask;
@@ -433,7 +454,7 @@ diff --git a/build/ntdll-unix/virtual_ios.c b/build/ntdll-unix/virtual_ios.c
  #endif /* WINE_IOS */
  
  static NTSTATUS allocate_virtual_memory( void **ret, SIZE_T *size_ptr, ULONG type, ULONG protect,
-@@ -35406,8 +35692,23 @@
+@@ -35406,8 +35694,23 @@
  
              if (vprot & VPROT_WRITECOPY) status = STATUS_INVALID_PAGE_PROTECTION;
              else if (is_dos_memory) status = allocate_dos_memory( &view, vprot );
@@ -459,7 +480,7 @@ diff --git a/build/ntdll-unix/virtual_ios.c b/build/ntdll-unix/virtual_ios.c
  
              if (status == STATUS_SUCCESS)
              {
-@@ -40134,6 +40435,47 @@
+@@ -40134,6 +40437,47 @@
   * selector to behave exactly as before -- a failed reservation must never break
   * a configuration that works today.
   */
@@ -507,7 +528,7 @@ diff --git a/build/ntdll-unix/virtual_ios.c b/build/ntdll-unix/virtual_ios.c
  void ios_reserve_fex_arena(void)
  {
      static int done;
-@@ -40473,6 +40815,7 @@
+@@ -40473,6 +40817,7 @@
          /* madeira-bcd [unity-va] (build 669, env.MADEIRA_UNITY_SMALL_VA = 1, default off): the heads of the windows for Unity's pieces, now,
           * while the emulator has allocated nothing. A no-op without the key and in an arena of any other size than 3 to 4.5 GB. */
          ios_usva_claim_heads( (ULONG_PTR)base, (ULONG_PTR)base + size );
