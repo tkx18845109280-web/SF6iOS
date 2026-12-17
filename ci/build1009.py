@@ -1,4 +1,4 @@
-"""Rebuild the SF6 compatibility host from the pinned BCD v724 public release.
+"""Rebuild the Queen's Domain test host from the pinned BCD v1009 public release.
 Adapted from tkx18845109280-web/strayFixOnDuo native_host.py, f930b1c.
 """
 import argparse
@@ -19,29 +19,32 @@ ROOT = Path.cwd().resolve()
 BCD = ROOT / "bcd"
 OUT = ROOT / "transfer"
 RECIPES = ROOT / "recipes"
-RELEASE = "https://github.com/thebcd69/bcd-games/releases/download/v0.1.724/"
-SOURCE = "da0169cbc549893bf34a03c9285b3cf31a22f93b0241f4effa7bc20a00da3908"
-IPA = "6a85ef2006b1210c8ec63ca350cfccf2b4f33cb3a2b3b5b646dabc38fb905d15"
-WORKFLOW = "46e55addd562077e00454d7ff846c85c483d7c0bc19177583a805f9520b18656"
+RELEASE = "https://github.com/thebcd69/bcd-games/releases/download/v0.1.1009/"
+SOURCE = "9097fa31ea828c8b6a7e5f90e6178c9a7c60b5cd95f3d1879e623eb402fc3716"
+IPA = "15e19fe2bcb64c94526044d477da19e7a68574754cf6ffaebe6e4ec0d0a11f76"
+WORKFLOW = "eb09ac4c7894e86ecda27b3eeab208336fd65c4250384ee0bb95b036091d5aba"
 CONVERTER = "073f903be98e973ff38f4d79f2c48d61ef938754a77b1caedda79c9f05a068c2"
 CONVERTER_URL = "https://raw.githubusercontent.com/willfaust/Madeira/8a8cabebe5fdf159af0a4c69fcff85b3b1fc4e05/app/Madeira/d3d12/libmetalirconverter.dylib"
-OFFICIAL_COMMIT = "6f501aeb2f303b8f30db4e7052aa9806f73ded7f"
-MARKER = b"RA2TouchCommander724"
+OFFICIAL_COMMIT = "438afa440092752674b1fec42bdd890072cd0e49"
+MARKER = b"[qd-va]"
 
 # These are step start lines in the SHA-verified published recipe. The run
 # commands come directly from that recipe, never from a mutable branch.
-STEPS = {'wine': [1315, 1372, 1398, 1412, 1431, 1483, 1505, 1508, 1525, 1529, 1562, 1738, 1746, 1754, 1762, 1770,
-          1778, 1787, 1795, 1803, 1809, 1817, 1824, 1829, 1836, 1842, 1850, 1859, 2056, 2062, 2222, 2229,
-          2237, 2244, 2252, 2258, 2267, 2274, 2284, 2293, 2315, 2324, 2326, 2338, 2400, 2408, 2415, 2422,
-          2587, 2625, 2634, 2643, 2653, 2662, 2668, 6099],
- 'fex': [2872, 2896, 2900, 2931],
- 'graphics': [3129, 3137, 3160, 3233, 3238, 3242, 3245, 3251, 3259, 3264, 3269, 3274, 3279, 3284, 3290,
-              3296, 3302, 3307, 3317, 3327, 3337, 3347, 3360, 3366, 3372, 3378, 3384, 3391, 3401, 3407,
-              3417, 3423, 3430, 3436, 3439, 3445, 3451, 3468, 3475, 3485, 3558, 3568, 3571, 3578, 3586,
-              3593, 3598, 3605, 3611, 3618, 3624, 3633, 3642, 3652, 3659, 3666, 3674, 3685, 3696, 3706,
-              3717, 3726, 3734, 3740, 3745, 3752, 3758, 3764, 3773, 3783, 3789, 3799, 3804, 3814, 3823,
-              3834, 3840, 3900, 3909, 4126, 4142],
- 'link': [6118, 6141, 6176]}
+STEPS = {
+    "wine": [1356, 1413, 1439, 1453, 1472, 1524, 1546, 1549, 1566, 1570, 1603, 1779, 1787, 1795,
+        1803, 1811, 1819, 1828, 1836, 1844, 1850, 1858, 1865, 1870, 1877, 1883, 1891, 1900,
+        2097, 2103, 2269, 2276, 2284, 2291, 2299, 2305, 2314, 2321, 2331, 2340, 2345, 2350,
+        2372, 2381, 2383, 2395, 2457, 2465, 2472, 2479, 2644, 2682, 2685, 2694, 2703, 2713,
+        2722, 2728, 6199],
+    "fex": [2932, 2956, 2960, 2991],
+    "graphics": [3191, 3199, 3222, 3295, 3300, 3304, 3307, 3313, 3321, 3326, 3331, 3336, 3341, 3346,
+        3352, 3358, 3364, 3369, 3379, 3389, 3399, 3409, 3422, 3428, 3434, 3440, 3446, 3453,
+        3463, 3469, 3476, 3483, 3493, 3499, 3506, 3512, 3515, 3521, 3529, 3546, 3553, 3563,
+        3636, 3646, 3649, 3656, 3664, 3671, 3676, 3683, 3689, 3696, 3702, 3711, 3720, 3730,
+        3737, 3744, 3752, 3763, 3774, 3784, 3795, 3804, 3812, 3818, 3823, 3830, 3836, 3842,
+        3851, 3861, 3867, 3877, 3882, 3892, 3901, 3912, 3918, 3978, 3987, 3993, 4216, 4232],
+    "link": [6218, 6241, 6276],
+}
 WINE_LIBS = ["lib"+s+".a" for s in ("ntdll_unix","wineserver","win32u_unix",
              "madeira_rppairing","avformat","avcodec","swresample","avutil",
              "gnutls","nettle","hogweed","gmp")]
@@ -85,7 +88,7 @@ def unpack_source(archive):
     with tarfile.open(archive, "r|xz") as t:
         for member in t:
             p = safe_name(member.name)
-            if p.parts[0] != "bcd-0.1.724" or not (member.isfile() or member.isdir()):
+            if p.parts[0] != "bcd-0.1.1009" or not (member.isfile() or member.isdir()):
                 raise ValueError(f"Unexpected source member {member.name}")
             path = BCD.joinpath(*p.parts[1:])
             if member.isdir():
@@ -104,6 +107,10 @@ def prepare():
     fetch(RELEASE+"BCD-source.tar.xz", archive, SOURCE)
     unpack_source(archive)
     verify(BCD/".github/workflows/build-ipa.yml",WORKFLOW)
+    verify(BCD/"build/ntdll-unix/virtual_ios.c","9c7a6fa0c4593b160f17718a42e0c610d52be3f376b134effe72739a25959063")
+    patch = RECIPES/"patches/QueensDomain-BCD-1009.patch"
+    run(["git","apply","--check",str(patch)],cwd=BCD)
+    run(["git","apply",str(patch)],cwd=BCD)
     print("Available staging disk GiB",shutil.disk_usage(BCD).free//2**30,flush=True)
 
 def published_step(lines, line):
@@ -126,8 +133,8 @@ def published_step(lines, line):
         cmd="\n".join(block).rstrip()
     # Documentation and service-worker tests have inputs the public source
     # excludes. Preserve the shell's actual patch and verification commands.
-    cmd="\n".join(l for l in cmd.splitlines() if not l.lstrip().startswith("python3 tests/host/") or line in {2324,3129})
-    if line==1562:
+    cmd="\n".join(l for l in cmd.splitlines() if not l.lstrip().startswith("python3 tests/host/") or line in {2381,3191})
+    if line==1603:
         cmd=cmd.replace("${{ steps.ffmpegcache.outputs.cache-hit }}","false")
     if "${{" in cmd or not cmd.strip():
         raise ValueError(f"{name}: unresolved input")
@@ -191,12 +198,12 @@ def resource_stage():
     fetch(RELEASE+"BCD.ipa",archive,IPA)
     directories={"gl","d3d12","legal","licenses","vulkan","compat","nls","soundfont","fonts-ja",
                  "aarch64-windows","arm64ec-windows","i386-windows","x86_64-vcruntime"}
-    loose={"prefix-template.tar.gz","cacert.pem","recommendations.json","BCDThemes.json",
+    loose={"prefix-template.tar.gz","cacert.pem","recommendations.json","BCDThemes.json","compatibility.json","compatibility.json.sig",
            "madeira-jit.js","Madeira JIT.shortcut"}
     app=BCD/"app/Madeira"
     with zipfile.ZipFile(archive) as z:
         info=plistlib.loads(z.read("Payload/Madeira.app/Info.plist"))
-        if (info["CFBundleVersion"],info["CFBundleIdentifier"])!=("724","com.thebcd69.bcd"):
+        if (info["CFBundleVersion"],info["CFBundleIdentifier"])!=("1009","com.thebcd69.bcd"):
             raise ValueError("Unexpected original app")
         for ent in z.infolist():
             p=safe_name(ent.filename)

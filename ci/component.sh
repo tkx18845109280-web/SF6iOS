@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 set -euo pipefail
 phase="${1:?fex, wine or graphics}"
-python3 recipes/ci/build724.py prepare
-python3 recipes/ci/build724.py test-steps
+python3 recipes/ci/build1009.py prepare
+python3 recipes/ci/build1009.py test-steps
 case "$phase" in
   wine)
     brew install bison llvm lld
@@ -24,5 +24,5 @@ case "$phase" in
     ;;
   *) echo "Unexpected component $phase" >&2; exit 2 ;;
 esac
-python3 recipes/ci/build724.py run "$phase"
-python3 recipes/ci/build724.py pack "$phase"
+python3 recipes/ci/build1009.py run "$phase"
+python3 recipes/ci/build1009.py pack "$phase"

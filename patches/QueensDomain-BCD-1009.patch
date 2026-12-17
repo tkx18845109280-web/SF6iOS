@@ -1,0 +1,126 @@
+--- a/build/ntdll-unix/virtual_ios.c
++++ b/build/ntdll-unix/virtual_ios.c
+@@ -25493,8 +25493,103 @@
+     for (i = 0; i < ntop; i++)
+         dprintf( 2, "[wow-census]   %p+0x%zx protect=%08x\n", top[i].base, top[i].size, top[i].protect );
+ }
+ 
++#ifdef WINE_IOS
++/* SPDX-License-Identifier: LGPL-2.1-or-later
++ * Only a search hint. Wine's virtual_mutex protects this state. The original
++ * start, end, allocation size and permissions are always used on fallback.
++ * Never map outside Wine, never replace an existing mapping.
++ */
++struct qd_va_hint
++{
++    uintptr_t lo, hi, next;
++    unsigned int hits;
++};
++static struct qd_va_hint qd_hint;
++
++static void *qd_map_free_area(void *lo, void *hi, size_t size, int top_down,
++                              int prot, size_t mask, int allowed)
++{
++    const uintptr_t low = (uintptr_t)lo, high = (uintptr_t)hi;
++    uintptr_t addr = qd_hint.next;
++    void *result;
++    int fast = 0;
++
++    if (!allowed || top_down || prot != (PROT_READ | PROT_WRITE) ||
++        mask != 0xffff || size < 0x9000 || size > 0x20000 || (size & 0xfff) ||
++        low < 0x7000000000ULL || high > 0x7400000000ULL || low >= high ||
++        size > high - low)
++        return map_free_area(lo, hi, size, top_down, prot, mask);
++
++    /* A successful hint never owns memory. Check both the live view tree
++     * and the normal Wine/Mach no-replacement path for each allocation.
++     * Force a full scan periodically, so holes below the cursor get reused. */
++    if (qd_hint.lo == low && qd_hint.hi == high && qd_hint.hits < 2048 &&
++        addr >= low && addr <= high - size && !(addr & mask) &&
++        !find_view_range((void *)addr, size))
++    {
++        int saved_errno = errno;
++        struct ios_af_rec saved_af = ios_af;
++        unsigned int tries = ios_va_scan_tries, skips = ios_va_scan_skips;
++        unsigned int below = ios_va_scan_below_floor, above = ios_va_scan_above_ceiling;
++        result = try_map_free_area((void *)addr, (void *)(addr + size),
++                                   (ptrdiff_t)(mask + 1), (void *)addr, size, prot);
++        if (result) fast = 1;
++        else
++        {
++            /* Do not charge failed speculation to Wine's VA pressure policy. */
++            ios_va_scan_tries = tries;
++            ios_va_scan_skips = skips;
++            ios_va_scan_below_floor = below;
++            ios_va_scan_above_ceiling = above;
++            ios_af = saved_af;
++            errno = saved_errno;
++        }
++    }
++    if (!fast)
++    {
++        result = map_free_area(lo, hi, size, top_down, prot, mask);
++        qd_hint.hits = 0;
++    }
++    if (!result)
++    {
++        qd_hint = (struct qd_va_hint){0};
++        return NULL;
++    }
++    qd_hint.lo = low;
++    qd_hint.hi = high;
++    qd_hint.next = ((uintptr_t)result + size + mask) & ~(uintptr_t)mask;
++    if (fast) ++qd_hint.hits;
++#ifndef QD_VA_TEST
++    {
++        static unsigned long fast_total, full_total;
++        if (fast) ++fast_total;
++        else ++full_total;
++        if (fast_total + full_total == 1 || (fast && fast_total == 1) ||
++            !((fast_total + full_total) % 4096))
++            dprintf(2, "[qd-va] small RW mapping hints: fast=%lu full=%lu\n",
++                    fast_total, full_total);
++    }
++#endif
++    return result;
++}
++
++/* Only an unhinted, ordinary committed RW allocation from this one game.
++ * The per-game variable is deliberately opt-in. The application's startup
++ * and auxiliary processes retain Wine's placement policy. */
++static int qd_image_allowed(void)
++{
++    const char *on = getenv("MADEIRA_QD_VA_HINT");
++    TEB *teb;
++    RTL_USER_PROCESS_PARAMETERS *pp;
++    if (!on || on[0] != '1' || on[1]) return 0;
++    teb = ios_jit_current_teb();
++    if (!teb || !teb->Peb || !(pp = teb->Peb->ProcessParameters)) return 0;
++    return ios_wow_image_named(&pp->ImagePathName,"queensdomain-win64-shipping.exe");
++}
++#endif
++
+ static NTSTATUS map_view( struct file_view **view_ret, void *base, size_t size,
+                           unsigned int alloc_type, unsigned int vprot,
+                           ULONG_PTR limit_low, ULONG_PTR limit_high, size_t align_mask )
+ {
+@@ -25766,9 +25861,18 @@
+             unsigned int skips0 = ios_va_scan_skips;
+             unsigned int below0 = ios_va_scan_below_floor;
+             unsigned int above0 = ios_va_scan_above_ceiling;
+ 
+-            ptr = map_free_area( start, end, host_size, top_down, unix_prot, align_mask );
++#ifdef WINE_IOS
++            if (!base && !top_down && host_size >= 0x9000 && host_size <= 0x20000 &&
++                align_mask == 0xffff && !limit_low && !limit_high &&
++                (alloc_type == MEM_COMMIT || alloc_type == (MEM_RESERVE | MEM_COMMIT)) &&
++                vprot == (VPROT_READ | VPROT_WRITE | VPROT_COMMITTED) &&
++                qd_image_allowed())
++                ptr = qd_map_free_area(start, end, host_size, top_down, unix_prot, align_mask, 1);
++            else
++#endif
++                ptr = map_free_area( start, end, host_size, top_down, unix_prot, align_mask );
+ #ifdef WINE_IOS
+             /* the holdback is now a reserved area: place the view there */
+             if (!ptr && ios_cage_release_on_exhaustion( start, end, view_size ))
+                 ptr = map_reserved_area( start, end, host_size, top_down, unix_prot, align_mask );

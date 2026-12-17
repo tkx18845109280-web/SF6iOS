@@ -725,6 +725,32 @@ lines, comments left out):
 
 The scripts' checks (`tests/host/check-d11-query-park.py`, `tests/host/check-fex-section-skip.py`) are BCD's own.
 
+Taken on 2026-12-08 from Madeira's open pull requests and recent commits (`willfaust/Madeira`), under GPL-3.0-or-later with the Madeira Converter Exception (the lines in `build/ntdll-unix`, `build/wineserver` and `tools/patch-wine-wineserver-sendport-cache.py`: LGPL-2.1-or-later, as those Wine files); BCD's section 7 terms do not apply to these lines. Taken: #658 (`6f3621b1`, TimmyTurner51), #609 (`83b9ac70`, SirDank), #647 (`85c4acec`, TimmyTurner51), #655 (`d73bddb1`, TimmyTurner51), #656 (`f57eb3d0`, TimmyTurner51, adapted as a build-time Wine patch preserving BCD's desktop shutdown flag), #639 (`130d6aa9`, TimmyTurner51), #638 (`9d060a1c`, TimmyTurner51), #640 (`2213f01a`, TimmyTurner51), #642 (`62552a69`, TimmyTurner51), #659 (`dc2d8d85`, TimmyTurner51, gated behind opt-in `async-snap = 1`, default off), #664 (`17573ba7`, samuaz, gated behind opt-in `typed-view-exact = 1`, default off), #625 (`68bb8e91`, alantangok, opt-in `MADEIRA_POINTER_LOCK_ON_START = 1`, default off) and #661 (`91b19fa6`, TimmyTurner51). Counted as above (lines added):
+
+| File | Taken | Lines | Source, author, lines |
+|---|---|---|---|
+| `.github/workflows/build-ipa.yml` | portions | 33 | #638/#640/#642/#656/#661 TimmyTurner51 33 |
+| `app/Madeira/HardwareInput.swift` | portions | 8 | #625 alantangok 8 |
+| `build/ntdll-unix/audio_clock_guard.h` | whole file | 61 | #655 TimmyTurner51 61 |
+| `build/ntdll-unix/audio_null_ios.c` | portions | 93 | #655 TimmyTurner51 93 |
+| `build/ntdll-unix/server_ios.c` | portions | 20 | #609 SirDank, #647 TimmyTurner51 20 |
+| `build/ntdll-unix/signal_arm64_ios.c` | portions | 5 | #658 TimmyTurner51 5 |
+| `build/ntdll-unix/virtual_ios.c` | portions | 60 | #639 TimmyTurner51 60 |
+| `build/wineserver/mach_ios.c` | portions | 23 | #656 TimmyTurner51 23 |
+| `docs/KEYBOARD_MOUSE.md` | portions | 6 | #625 alantangok 6 |
+| `madeira-d3d12/src/pe/madeira_d3d12.c` | portions | 300 | #640/#642/#659 TimmyTurner51, #664 samuaz 300 |
+| `tests/host/check-audio-downmix.py` | portions | 2 | #655 TimmyTurner51 2 |
+| `tests/host/check-cbmeta-table.py` | whole file | 149 | #642 TimmyTurner51 149 |
+| `tests/host/check-d3d12-perf-window.py` | whole file | 86 | #638 TimmyTurner51 86 |
+| `tests/host/check-proc-socket-reuse.py` | whole file | 151 | #609 SirDank 151 |
+| `tests/host/check-replay-split.py` | portions | 89 | #640 TimmyTurner51 89 |
+| `tests/host/check-reset-latency.py` | whole file | 94 | #640 TimmyTurner51 94 |
+| `tests/host/check-sh-functions-defined-first.py` | whole file | 205 | #661 TimmyTurner51 205 |
+| `tests/host/check-wineserver-sendport-cache.py` | portions | 179 | #656 TimmyTurner51 (test wrapper BCD) 179 |
+| `tests/host/test-audio-clock-guard.c` | whole file | 89 | #655 TimmyTurner51 89 |
+| `tests/host/test-audio-clock-guard.sh` | whole file | 9 | #655 TimmyTurner51 9 |
+| `tools/patch-wine-wineserver-sendport-cache.py` | portions | 91 | #656 TimmyTurner51 (Wine `server/thread.c` hunk) 91 |
+
 Vulkan for 32-bit programs (2026-11-14, build 660) is BCD's own work on that route and on Wine's own WoW64 Vulkan path; Madeira has no 32-bit
 Vulkan and no Madeira code was taken for it. `tools/patch-wine-vulkan-wow64.py` changes Wine's `dlls/winevulkan` (the generator `make_vulkan`, the
 generated `vulkan_thunks.c`, `vulkan.c`, `vulkan_private.h`) and `dlls/win32u/vulkan.c` in the checked-out tree at build time: the text it writes and
@@ -766,8 +792,8 @@ Wine tree at build time, for the 32-bit ntdll only (the 64-bit ntdll.dll is a co
 
 ### Other people's work in BCD
 
-Pull requests sent to BCD (`thebcd69/bcd-games`: #4 by mckenna654, #5, #16, #71 and #74 by le0-VV, #11 by vancez, #12 by Pardoxum, #27 by creeper4004, #31 by iqui27 (Henrique Rocha), #33 and #64 by Taala2, #43, #49, #50 and #51 by pauloec (Paulo Eduardo Correa),
-#46 by rbarton124, #55 by bogsen (Bogdan Seniuc), #57 by RageMC, #67 by noralstat, #69 by sky9662) and work from rtmtree's
+Pull requests sent to BCD (`thebcd69/bcd-games`: #4 by mckenna654, #5, #16, #71, #74 and #85 by le0-VV, #11 by vancez, #12 by Pardoxum, #27 by creeper4004, #31 by iqui27 (Henrique Rocha), #33 and #64 by Taala2, #43, #49, #50 and #51 by pauloec (Paulo Eduardo Correa),
+#46 by rbarton124, #55 by bogsen (Bogdan Seniuc), #57 and #78 by RageMC, #67 by noralstat, #69 by sky9662) and work from rtmtree's
 Persona 3 Reload fork of BCD (helper memory, root certificate enumeration, the bytes at the instruction pointer in the guest log) are credited
 in the files that hold them and in `README-BCD.md`.
 
@@ -876,15 +902,21 @@ Far Cry 3, Far Cry 4 and Ubisoft Connect. Counted from the pull request's own di
 
 ### Pull requests sent to BCD, file by file
 
+Wine IOKit property strings: [Playport patch 0041](https://github.com/playportdev/playport/blob/06e83ca5/patches/wine-unix/0041-ntdll-keep-an-IOKit-string-s-terminator-inside-its-b.patch), © 2026 the Playport authors, LGPL-2.1-or-later. `tools/patch-wine-iokit-string.py` adapts it to the pinned Wine `dlls/ntdll/unix/system.c` on 2026-12-02.
+
 Each file below also carries the author's "Portions copyright" line in its header. All of it is under GPL-3.0-only (the files of the Wine unix side,
 `build/ntdll-unix/`, under LGPL-2.1-or-later like Wine); a file that was BCD's before keeps BCD's lines, and BCD's changes to the received code are marked
 "modified for BCD" in the header or at the lines.
 
 | Pull request | Author | Files and what |
 |---|---|---|
+| #73, 2026-11-23 | sky9662 | Turing Complete: opt-in executable-page recheck in `tools/patch-fex-ios-exec-recheck.py` (patches FEX `Source/Windows/Common/InvalidationTracker.cpp`), `tools/build-xtajit64.sh`, the Turing Complete entry in `recommended/recommendations.json`, its key in `app/Madeira/GameRecommendationsList.swift`, and `tests/host/check-turing-exec-recheck.py`. Adapted on 2026-12-02 for the active pin, with bounded range checks, serialized tracker updates and BCD's Zink defaults. |
+| #72, 2026-11-23 | sky9662 | Touch acceleration: `app/Madeira/BCDTouchAcceleration.swift`, `BCDAimZone.swift`, `BCDInputMenu.swift`, `BCDInputPage.swift`, `BCDInputProfile.swift`, `BCDSettingsLive.swift`, `BCDSettingsSections.swift`, `BCDTouchExtrasLive.swift`, `ContentView.swift`, `app/BCDPreview/BCDSettingsPreviewData.swift`, `app/Madeira.xcodeproj/project.pbxproj`, `tests/host/bcd_aim_checks.swift`, `check-bcd-players.py` and `check-bcd-touch-extras.py`. Adapted on 2026-12-02 to keep independent gain on the Duo lower pad. |
 | #69, 2026-11-22 | sky9662 | Multiselect and alignment guides in the touch-control editor: `app/Madeira/BCDTouchControls.swift` (marquee selection, group drag, guides), `BCDTouchEditor.swift` (the group panel and its Size slider), `BCDTouchLive.swift` (group moves, snapping, group size), `ContentView.swift` (the selection and guide state, the group pinch), `app/BCDPreview/BCDTouchPreview.swift`, `tests/host/check-touch-floating.py` |
 | #67, 2026-11-21 | noralstat | Multi-argument ExecuteIndirect from CPU-written records (`indirect-expand`, Teardown): `madeira-d3d12/src/pe/madeira_d3d12.c` (`mad_indirect_expand`, `mad_indirect_arg_size`, the skip line's reason), the catalog entry in `build/tools/gen-config-catalog.py`, `tests/host/check-d3d12-indirect-expand.py`; BCD added Teardown's recommended-settings row |
 | #64, 2026-11-20 | Taala2 | Auto-tune's `[prev-end]` skip and the exits of a system32 program Wine could not start (`app/Madeira/AutoTuneCore.swift`, `tests/host/autotune_engine_checks.swift`, the Bully fixture's stage); the exit-pool slots of a pool's first objects (`build/ntdll-unix/thread_ios.c`, `tests/host/check-exit-pool.py`); its DXC build change was not taken |
+| #85, 2026-12-06 | le0-VV | Live logs strict `/api/log` path match in `app/Madeira/BCDLiveLogServer.swift` (`tests/host/check-live-log-server.py`); BCD kept the mandatory URL key and added optional Keychain persistence (`keepKeyAcrossRestarts`, `resetLiveLogKey`) in `BCDLiveLogServer.swift`, `BCDSettingsSections.swift`, `BCDSettingsLive.swift` |
+| #78, 2026-12-06 | RageMC | Additional log scrubbing rules in `app/Madeira/LogUploadCore.swift` and `tools/autotune-fixture.py` (GitHub tokens, `Bearer` headers, and credential key-value pairs, `tests/host/check-log-upload.py`) |
 | #74, 2026-11-24 | le0-VV | LiveContainer 3.8.14 helper discovery: `app/Madeira/BCDJIT.swift` (`BCDJITRules.lcHelperState`), `app/Madeira/JITBuiltInHost.swift` (`LiveContainerHelper.look`); the LiveContainer cases of `tests/host/check-jit-method.py`, `check-jit-enable-join.py` and `check-bcd-settings-accounts.py` |
 | #71, 2026-11-23 | le0-VV | Live logs over the local Wi-Fi: `app/Madeira/BCDLiveLogServer.swift`, the Live logs group of `BCDSettingsSections.swift`, `BCDSettingsLive.swift` (`BCDLiveLogAccess`), `BCDSettings.swift`, `MadeiraApp.swift`, `Info.plist`, `tests/host/check-live-log-server.py`; BCD added the URL's key |
 | #57, 2026-11-16 | RageMC | The patched MoltenVK: `build/moltenvk-ios/build-patched.sh` (from `build.sh` and the pull request's patch steps; BCD wrote it again as an opt-in second library), `build/moltenvk-ios/patches/0001-moltenvk-enshrouded.patch` and `spirv-cross-0001-instance-relative-patch-id.patch` (whole files as received, byte for byte; the first is made of other people's work too, credited file by file below), the Enshrouded settings of the `enshrouded` row of `recommended/recommendations.json` and the kk-retry shim (components table above). BCD's own parts: the `vulkan = moltenvk-patched` word, the library check and log lines in `WineProcessBridge.m`, Zink taking the same library in such a session (`build/win32u-unix/opengl_ios.c`), the list policy, the settings catalog entries, the game page's choice, the CI steps and `tests/host/check-moltenvk-patched.py` |

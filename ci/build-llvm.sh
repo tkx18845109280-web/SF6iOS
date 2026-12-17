@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# BCD v724's pinned LLVM libraries and public headers for its DXMT build.
+# BCD v1009's pinned LLVM libraries and public headers for its DXMT build.
 set -euo pipefail
 
 revision=8dfdcc7b7bf66834a761bd8de445840ef68e4d1a
@@ -33,7 +33,7 @@ case "${1:-}" in
     *) echo "Usage: $0 build|verify" >&2; exit 2 ;;
 esac
 
-work=$(mktemp -d "${RUNNER_TEMP:?}/llvm-v724.XXXXXXXX")
+work=$(mktemp -d "${RUNNER_TEMP:?}/llvm-v1009.XXXXXXXX")
 src="$work/src"
 host="$work/host"
 device="$work/ios"
